@@ -11,8 +11,8 @@ android {
         applicationId = "com.purerust.tube"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0-oneui7"
+        versionCode = 200
+        versionName = "2.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -22,6 +22,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
