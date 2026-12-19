@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_process">
+<!--    <target-->
+<!--        android:name="s5"-->
+<!--        android:animation="@anim/ani_progress1" />-->
+    <target
+        android:name="s5s4"
+        android:animation="@anim/ani_process2" />
+    <target
+        android:name="s4"
+        android:animation="@anim/ani_process3" />
+    <target
+        android:name="s5s3"
+        android:animation="@anim/ani_process4" />
+    <target
+        android:name="s3"
+        android:animation="@anim/ani_process5" />
+    <target
+        android:name="s5s2"
+        android:animation="@anim/ani_process6" />
+    <target
+        android:name="s2"
+        android:animation="@anim/ani_process7" />
+    <target
+        android:name="s5s1"
+        android:animation="@anim/ani_process8" />
+    <target
+        android:name="s1"
+        android:animation="@anim/ani_process9" />
+</animated-vector>

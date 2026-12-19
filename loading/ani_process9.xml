@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<set xmlns:android="http://schemas.android.com/apk/res/android">
+    <objectAnimator
+        android:duration="983"
+        android:propertyName="translateY"
+        android:repeatCount="infinite"
+        android:repeatMode="restart">
+        <propertyValuesHolder android:propertyName="translateY">
+            <keyframe
+                android:fraction="0.0"
+                android:value="-35" />
+            <keyframe
+                android:fraction="0.5086"
+                android:interpolator="@anim/sine_in_out_70"
+                android:value="-15" />
+            <keyframe
+                android:fraction="1.0"
+                android:interpolator="@anim/sesl_progress_indeterminate_circle_interpolator1"
+                android:value="-34.9893536070865" />
+        </propertyValuesHolder>
+    </objectAnimator>
+</set>
