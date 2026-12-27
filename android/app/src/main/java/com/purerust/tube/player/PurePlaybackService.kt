@@ -1121,14 +1121,7 @@ class PurePlaybackService : MediaSessionService() {
     // -------------------------------------------------------------------------
 
     private fun buildHttpDataSourceFactory(sampleStreamUrl: String = ""): DataSource.Factory {
-        val ua = when {
-            sampleStreamUrl.contains("c=ANDROID_VR", ignoreCase = true) ->
-                InnerTubeRepository.VR_YOUTUBE_USER_AGENT
-            sampleStreamUrl.contains("c=IOS", ignoreCase = true) ->
-                InnerTubeRepository.IOS_YOUTUBE_USER_AGENT
-            else ->
-                InnerTubeRepository.VISIONOS_USER_AGENT
-        }
+        val ua = InnerTubeRepository.userAgentForStreamUrl(sampleStreamUrl)
         val headers = hashMapOf(
             "Accept" to "*/*",
             "Accept-Language" to "vi-VN,vi;q=0.9,en;q=0.8",

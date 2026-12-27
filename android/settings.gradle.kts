@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "PureRustTube"
 include(":app")
+include(":tv")

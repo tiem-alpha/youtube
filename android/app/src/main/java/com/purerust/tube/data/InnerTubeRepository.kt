@@ -796,11 +796,7 @@ class InnerTubeRepository(
         if (PrewarmedStreamCache.contains(url)) return
         if (!inFlightPrewarmUrls.add(url)) return
         try {
-            val ua = when {
-                url.contains("c=ANDROID_VR", ignoreCase = true) -> VR_YOUTUBE_USER_AGENT
-                url.contains("c=IOS", ignoreCase = true) -> IOS_YOUTUBE_USER_AGENT
-                else -> VISIONOS_USER_AGENT
-            }
+            val ua = userAgentForStreamUrl(url)
             val endByte = PrewarmedStreamCache.PREWARM_BYTES - 1L
             val req = Request.Builder()
                 .url(url)
@@ -843,6 +839,14 @@ class InnerTubeRepository(
      * Evicts a cached player bundle (and any pre-warmed head bytes for its stream URLs)
      * so playback recovery can resolve fresh, non-expired CDN URLs.
      */
+    private val badClientsByVideo = ConcurrentHashMap<String, MutableSet<String>>()
+
+    /** Marks the InnerTube client that produced [url] as rejected (HTTP 403 mid-stream, e.g. missing PO token) and evicts the cached bundle. */
+    fun reportBadStream(videoId: String, url: String?) {
+        val client = url?.let { Regex("[?&]c=([A-Z_]+)").find(it)?.groupValues?.get(1) }
+        if (client != null) badClientsByVideo.getOrPut(videoId) { ConcurrentHashMap.newKeySet() }.add(client)
+        invalidatePlayerBundle(videoId)
+    }
     fun invalidatePlayerBundle(videoId: String) {
         val removed = playerBundleCache.remove(videoId)?.bundle
         if (removed != null) {
@@ -863,8 +867,36 @@ class InnerTubeRepository(
         } ?: cachedVisitorData
     }
 
-    private fun fetchVisitorDataOnce(): String? {
-        cachedVisitorData?.takeIf { it.isNotBlank() }?.let { return it }
+    private fun fetchVisitorDataOnce(forceRefresh: Boolean = false): String? {
+        if (!forceRefresh) {
+            cachedVisitorData?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+
+        // Primary: /youtubei/v1/visitor_id with VISIONOS returns a full signed visitorData
+        // that avoids HTTP 400 "Precondition check failed" on VISIONOS /player requests.
+        val visionOsVdata = runCatching {
+            val body = """{"context":{"client":{"clientName":"VISIONOS","clientVersion":"0.1","hl":"vi","gl":"VN","deviceMake":"Apple","deviceModel":"RealityDevice14,1","osName":"visionOS","osVersion":"1.3.21O771"}}}"""
+                .toRequestBody(JSON_MEDIA_TYPE)
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                .post(body)
+                .header("Content-Type", "application/json")
+                .header("User-Agent", VISIONOS_USER_AGENT)
+                .header("X-YouTube-Client-Name", "101")
+                .header("X-YouTube-Client-Version", "0.1")
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                json.optJSONObject("responseContext")?.optString("visitorData", "")?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+
+        if (visionOsVdata != null) {
+            cachedVisitorData = visionOsVdata
+            Log.i(TAG, "Fetched VISIONOS visitor_id (len=${visionOsVdata.length})")
+            return visionOsVdata
+        }
 
         return runCatching {
             val body = """{"context":{"client":{"clientName":"WEB","clientVersion":"2.20250101.01.00","hl":"vi","gl":"VN"}}}"""
@@ -880,7 +912,7 @@ class InnerTubeRepository(
                 val vdata = json.optJSONObject("responseContext")?.optString("visitorData", "")?.takeIf { it.isNotBlank() }
                 if (vdata != null) {
                     cachedVisitorData = vdata
-                    Log.i(TAG, "Fetched fresh YouTube visitorData=$vdata")
+                    Log.i(TAG, "Fetched fallback WEB visitorData (len=${vdata.length})")
                 }
                 vdata
             }
@@ -935,30 +967,52 @@ class InnerTubeRepository(
     ): Result<ExtractedPlayerBundle> = withContext(Dispatchers.IO) {
         val visitorData = ensureVisitorData()
 
-        // Stagger secondary clients to cut redundant parallel TLS/HTTP wakeups by ~60% while keeping fast fallback
-        val clientsToRace = listOf(
-            InnerTubeDirectClient(
-                name = "ANDROID_VR",
-                version = "1.60.19",
-                clientId = "28",
-                userAgent = VR_YOUTUBE_USER_AGENT,
-                extraClientFields = mapOf("deviceMake" to "Oculus", "deviceModel" to "Quest 3", "osName" to "Android", "osVersion" to "12L", "androidSdkVersion" to 32),
-            ) to 0L,
+        // Race clean zero-403 clients first:
+        // - VISIONOS (0ms) handles regular videos (1080p H.264 + AAC + HLS, no PO token needed)
+        // - ANDROID_KIDS (0ms) handles "Made for Kids" videos (which VR/VISIONOS block as UNPLAYABLE!) with 1080p H.264 + AAC, zero 403
+        // - ANDROID_VR (200ms) backup for regular videos
+        // - IOS_KIDS (350ms) backup for Kids videos (direct + HLS, zero 403)
+        // - IOS (2500ms) last-resort fallback only if all 4 clean clients fail
+        val allClients = listOf(
             InnerTubeDirectClient(
                 name = "VISIONOS",
                 version = "0.1",
                 clientId = "101",
                 userAgent = VISIONOS_USER_AGENT,
                 extraClientFields = mapOf("deviceMake" to "Apple", "deviceModel" to "RealityDevice14,1", "osName" to "visionOS", "osVersion" to "1.3.21O771"),
-            ) to 450L,
+            ) to 0L,
+            InnerTubeDirectClient(
+                name = "ANDROID_KIDS",
+                version = "9.20.1",
+                clientId = "18",
+                userAgent = ANDROID_KIDS_USER_AGENT,
+                extraClientFields = mapOf("osName" to "Android", "osVersion" to "14", "androidSdkVersion" to 34),
+            ) to 0L,
+            InnerTubeDirectClient(
+                name = "ANDROID_VR",
+                version = "1.60.19",
+                clientId = "28",
+                userAgent = VR_YOUTUBE_USER_AGENT,
+                extraClientFields = mapOf("deviceMake" to "Oculus", "deviceModel" to "Quest 3", "osName" to "Android", "osVersion" to "12L", "androidSdkVersion" to 32),
+            ) to 200L,
+            InnerTubeDirectClient(
+                name = "IOS_KIDS",
+                version = "9.20.1",
+                clientId = "19",
+                userAgent = IOS_KIDS_USER_AGENT,
+                extraClientFields = mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82"),
+            ) to 350L,
             InnerTubeDirectClient(
                 name = "IOS",
                 version = "20.10.4",
                 clientId = "5",
                 userAgent = IOS_YOUTUBE_USER_AGENT,
                 extraClientFields = mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82"),
-            ) to 900L,
+            ) to 2500L,
         )
+
+        val bad = badClientsByVideo[videoId].orEmpty()
+        val clientsToRace = allClients.filter { it.first.name !in bad }.ifEmpty { allClients }
 
         val networkFailures = AtomicInteger()
         val racedWinner = coroutineScope {
@@ -970,10 +1024,19 @@ class InnerTubeRepository(
                     if (staggerMs > 0L) delay(staggerMs)
                     if (winner.isCompleted) return@launch
                     val spec = buildDirectPlayerRequest(videoId, client, session, poToken, visitorData)
-                    val body = executeInnerTubePost(spec)
+                    var postResult = executeInnerTubePost(spec)
+                    // If VISIONOS fails with HTTP 400 (stale/rejected visitorData), refresh visitor_id once and retry immediately
+                    if (client.name == "VISIONOS" && postResult.isFailure && postResult.exceptionOrNull()?.message?.contains("HTTP 400") == true) {
+                        val refreshedVd = fetchVisitorDataOnce(forceRefresh = true)
+                        if (!refreshedVd.isNullOrBlank()) {
+                            postResult = executeInnerTubePost(buildDirectPlayerRequest(videoId, client, session, poToken, refreshedVd))
+                        }
+                    }
+                    val body = postResult
                         .onFailure { if (it is IOException) networkFailures.incrementAndGet() }
                         .getOrNull()
                     val bundle = body?.let { parseDirectInnerTubePlayerJson(it, videoId, fallbackItem) }
+                    Log.i(TAG, "Client ${client.name} videoId=$videoId bodyNull=${body == null} bundle=${bundle != null} status=${body?.let { Regex("\"status\":\"([A-Z_]+)\"").find(it)?.groupValues?.get(1) }} reason=${body?.let { Regex("\"reason\":\"([^\"]{0,80})").find(it)?.groupValues?.get(1) }}")
                     if (bundle != null &&
                         bundle.videoId == videoId &&
                         (bundle.muxedStreams.isNotEmpty() || bundle.bestVideoStream != null || bundle.bestAudioStream != null)
@@ -2560,12 +2623,25 @@ class InnerTubeRepository(
             return fastVideo to fastAudio
         }
 
+        const val ANDROID_KIDS_USER_AGENT =
+            "com.google.android.apps.youtube.kids/9.20.1 (Linux; U; Android 14) gzip"
+        const val IOS_KIDS_USER_AGENT =
+            "com.google.ios.youtubekids/9.20.1 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         const val IOS_YOUTUBE_USER_AGENT =
             "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         const val VISIONOS_USER_AGENT =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
         const val VR_YOUTUBE_USER_AGENT =
             "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+
+        fun userAgentForStreamUrl(url: String): String = when {
+            url.contains("c=ANDROID_KIDS", ignoreCase = true) -> ANDROID_KIDS_USER_AGENT
+            url.contains("c=IOS_KIDS", ignoreCase = true) -> IOS_KIDS_USER_AGENT
+            url.contains("c=ANDROID_VR", ignoreCase = true) -> VR_YOUTUBE_USER_AGENT
+            url.contains("c=VISIONOS", ignoreCase = true) -> VISIONOS_USER_AGENT
+            url.contains("c=IOS", ignoreCase = true) -> IOS_YOUTUBE_USER_AGENT
+            else -> VISIONOS_USER_AGENT
+        }
 
         // Royalty-free public test streams used only when offline / YouTube throttles unsigned demo requests
         private const val FALLBACK_SAMPLE_AUDIO_URL =

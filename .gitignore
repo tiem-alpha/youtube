@@ -3,6 +3,7 @@ android/.gradle/
 android/.kotlin/
 android/build/
 android/app/build/
+android/tv/build/
 android/local.properties
 *.apk
 *.aab

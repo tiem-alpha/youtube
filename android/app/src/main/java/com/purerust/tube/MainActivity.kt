@@ -22,8 +22,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -617,11 +624,7 @@ private fun PureRustTubeApp(
                     .take(48)
                     .ifBlank { item.videoId }
                 val ext = if (targetTrack.isAudioOnly) "m4a" else "mp4"
-                val ua = when {
-                    url.contains("c=ANDROID_VR", ignoreCase = true) -> InnerTubeRepository.VR_YOUTUBE_USER_AGENT
-                    url.contains("c=IOS", ignoreCase = true) -> InnerTubeRepository.IOS_YOUTUBE_USER_AGENT
-                    else -> InnerTubeRepository.VISIONOS_USER_AGENT
-                }
+                val ua = InnerTubeRepository.userAgentForStreamUrl(url)
                 runCatching {
                     val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                     val req = DownloadManager.Request(Uri.parse(url))
@@ -657,10 +660,49 @@ private fun PureRustTubeApp(
         showSnackbar("Đã gửi báo cáo ($reason)")
     }
 
+    val bottomNavFocusRequester = remember { FocusRequester() }
+    var isBottomNavFocused by remember { mutableStateOf(false) }
+
+    // On Android TV / D-pad remote: pressing BACK while browsing content jumps focus
+    // straight to the Bottom Navigation Bar so user can easily switch tabs with Left/Right.
+    // Pressing BACK a second time while already on the Bottom Nav exits normally.
+    BackHandler(enabled = !showWatchScreen && !showChannelScreen && saveDialogTarget == null && !isBottomNavFocused) {
+        runCatching { bottomNavFocusRequester.requestFocus() }
+    }
+
+    // Request initial focus on Bottom Nav when starting in non-touch (TV remote) mode
+    LaunchedEffect(Unit) {
+        delay(250L)
+        runCatching { bottomNavFocusRequester.requestFocus() }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvas)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown && !showWatchScreen && !showChannelScreen && saveDialogTarget == null) {
+                    when (keyEvent.key) {
+                        Key.Menu -> {
+                            runCatching { bottomNavFocusRequester.requestFocus() }
+                            true
+                        }
+                        Key.ChannelUp, Key.PageUp -> {
+                            val tabs = OneUiNavTab.entries
+                            selectedTab = tabs[(tabs.indexOf(selectedTab) + 1) % tabs.size]
+                            true
+                        }
+                        Key.ChannelDown, Key.PageDown -> {
+                            val tabs = OneUiNavTab.entries
+                            selectedTab = tabs[(tabs.indexOf(selectedTab) - 1 + tabs.size) % tabs.size]
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
     ) {
         Crossfade(
             targetState = selectedTab,
@@ -914,7 +956,9 @@ private fun PureRustTubeApp(
                                 }
                             }
                         }
-                    }
+                    },
+                    focusRequester = bottomNavFocusRequester,
+                    onFocusStateChanged = { isBottomNavFocused = it }
                 )
             }
         }

@@ -25,10 +25,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,6 +100,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -111,6 +114,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -260,11 +268,16 @@ fun Modifier.oneUiPressable(
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val haptic = LocalHapticFeedback.current
     val colors = LocalOneUiColors.current
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) scaleDown else 1f,
+        targetValue = when {
+            isPressed && enabled -> scaleDown
+            isFocused && enabled -> 1.02f
+            else -> 1f
+        },
         animationSpec = if (isPressed) {
             tween(
                 durationMillis = OneUiMotion.PressDurationMs,
@@ -282,6 +295,13 @@ fun Modifier.oneUiPressable(
             scaleY = scale
         }
         .clip(shape)
+        .then(
+            if (isFocused && enabled) {
+                Modifier.border(2.5.dp, colors.accent, shape)
+            } else {
+                Modifier
+            }
+        )
         .clickable(
             enabled = enabled,
             interactionSource = interactionSource,
@@ -305,22 +325,33 @@ fun Modifier.oneUiListRowClickable(
     onLongClick: (() -> Unit)? = null
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val haptic = LocalHapticFeedback.current
     val colors = LocalOneUiColors.current
 
-    this.combinedClickable(
-        interactionSource = interactionSource,
-        indication = ripple(color = colors.textPrimary.copy(alpha = 0.10f)),
-        onClick = {
-            onClick()
-        },
-        onLongClick = onLongClick?.let { handler ->
-            {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                handler()
+    this
+        .then(
+            if (isFocused) {
+                Modifier
+                    .background(colors.accent.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                    .border(2.dp, colors.accent, RoundedCornerShape(14.dp))
+            } else {
+                Modifier
             }
-        }
-    )
+        )
+        .combinedClickable(
+            interactionSource = interactionSource,
+            indication = ripple(color = colors.textPrimary.copy(alpha = 0.10f)),
+            onClick = {
+                onClick()
+            },
+            onLongClick = onLongClick?.let { handler ->
+                {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    handler()
+                }
+            }
+        )
 }
 
 /**
@@ -924,6 +955,8 @@ fun OneUiSwitch(
 ) {
     val colors = LocalOneUiColors.current
     val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
 
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 22.dp else 2.dp,
@@ -938,7 +971,14 @@ fun OneUiSwitch(
             .height(28.dp)
             .clip(OneUiShapes.Pill)
             .background(trackColor.copy(alpha = if (enabled) 1f else 0.45f))
-            .clickable(enabled = enabled) {
+            .then(
+                if (isFocused) Modifier.border(2.dp, Color.White, OneUiShapes.Pill) else Modifier
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = ripple(color = Color.White.copy(alpha = 0.25f))
+            ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onCheckedChange(!checked)
             },
@@ -1083,6 +1123,7 @@ fun OneUiBottomPillSearchBar(
         }
 
         // Luminous Blur Glass Pill Search Input (height = 50.dp)
+        var isInputFocused by remember { mutableStateOf(false) }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1095,7 +1136,11 @@ fun OneUiBottomPillSearchBar(
                 )
                 .clip(OneUiShapes.Pill)
                 .background(colors.glassSurface)
-                .border(1.dp, colors.glassBorder, OneUiShapes.Pill)
+                .border(
+                    width = if (isInputFocused) 2.5.dp else 1.dp,
+                    color = if (isInputFocused) colors.accent else colors.glassBorder,
+                    shape = OneUiShapes.Pill
+                )
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1136,13 +1181,25 @@ fun OneUiBottomPillSearchBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                        .then(
-                            if (onFocusChanged != null) {
-                                Modifier.onFocusChanged { onFocusChanged(it.isFocused) }
-                            } else {
-                                Modifier
-                            }
-                        )
+                        .onFocusChanged {
+                            isInputFocused = it.isFocused
+                            onFocusChanged?.invoke(it.isFocused)
+                        }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                when (keyEvent.key) {
+                                    Key.DirectionDown -> {
+                                        focusManager.moveFocus(FocusDirection.Down)
+                                        true
+                                    }
+                                    Key.DirectionUp -> {
+                                        focusManager.moveFocus(FocusDirection.Up)
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            } else false
+                        }
                 )
             }
 
@@ -1380,7 +1437,9 @@ fun OneUiFloatingPillBottomNav(
     selectedTab: OneUiNavTab,
     onTabSelected: (OneUiNavTab) -> Unit,
     onTabReselected: (OneUiNavTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    onFocusStateChanged: ((Boolean) -> Unit)? = null
 ) {
     val colors = LocalOneUiColors.current
     val haptic = LocalHapticFeedback.current
@@ -1400,14 +1459,18 @@ fun OneUiFloatingPillBottomNav(
             .clip(OneUiShapes.Pill)
             .background(colors.glassSurface)
             .border(1.dp, colors.glassBorder, OneUiShapes.Pill)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .focusGroup()
+            .onFocusChanged { onFocusStateChanged?.invoke(it.hasFocus) },
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
         OneUiNavTab.entries.forEach { tab ->
             val isSelected = tab == selectedTab
+            val interactionSource = remember { MutableInteractionSource() }
+            val isFocused by interactionSource.collectIsFocusedAsState()
             val iconScale by animateFloatAsState(
-                targetValue = if (isSelected) 1.06f else 1.0f,
+                targetValue = if (isSelected || isFocused) 1.08f else 1.0f,
                 animationSpec = OneUiMotion.OneUiPressSpring,
                 label = "navTabScale_${tab.name}"
             )
@@ -1416,13 +1479,31 @@ fun OneUiFloatingPillBottomNav(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .then(
+                        if (isSelected && focusRequester != null) {
+                            Modifier.focusRequester(focusRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clip(OneUiShapes.Pill)
                     .background(
-                        if (isSelected) colors.accentSoft else Color.Transparent,
+                        when {
+                            isFocused -> colors.accent.copy(alpha = 0.28f)
+                            isSelected -> colors.accentSoft
+                            else -> Color.Transparent
+                        },
                         OneUiShapes.Pill
                     )
+                    .then(
+                        if (isFocused) {
+                            Modifier.border(2.5.dp, colors.accent, OneUiShapes.Pill)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = interactionSource,
                         indication = ripple(color = colors.accent.copy(alpha = 0.16f))
                     ) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1439,9 +1520,9 @@ fun OneUiFloatingPillBottomNav(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Icon(
-                        imageVector = if (isSelected) tab.filledIcon else tab.outlinedIcon,
+                        imageVector = if (isSelected || isFocused) tab.filledIcon else tab.outlinedIcon,
                         contentDescription = tab.label,
-                        tint = if (isSelected) colors.accent else colors.textSecondary,
+                        tint = if (isSelected || isFocused) colors.accent else colors.textSecondary,
                         modifier = Modifier
                             .size(22.dp)
                             .graphicsLayer {
@@ -1453,9 +1534,9 @@ fun OneUiFloatingPillBottomNav(
                     Text(
                         text = tab.label,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium
                         ),
-                        color = if (isSelected) colors.accent else colors.textSecondary,
+                        color = if (isSelected || isFocused) colors.accent else colors.textSecondary,
                         maxLines = 1
                     )
                 }
